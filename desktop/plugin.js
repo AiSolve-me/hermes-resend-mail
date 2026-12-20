@@ -778,7 +778,7 @@ function Gate({ status, onStatus }) {
     jsx('h2', { children: title }),
     jsx('p', { children: desc }),
     state === 'not_allowed' ? jsx('pre', { style: { margin: 0, padding: 12, borderRadius: 6, background: 'var(--muted, rgba(127,127,127,.12))', fontSize: 13 }, children: t('gate.not_allowed.hint') }) : null,
-    jsx(Button, { variant: 'default', disabled: busy, onClick: () => host.navigate('/capabilities?tab=connectors'), children: t('gate.open') }, 'open'),
+    state === 'not_allowed' ? null : jsx(Button, { variant: 'default', disabled: busy, onClick: () => host.navigate('/capabilities?tab=connectors'), children: t('gate.open') }, 'open'),
     jsx(Button, { disabled: busy, onClick: refresh, children: t('gate.refresh') }, 'refresh'),
     err ? jsx(ErrorState, { title: err }) : null
   ]})

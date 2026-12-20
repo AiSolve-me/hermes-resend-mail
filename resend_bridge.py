@@ -206,10 +206,6 @@ def parse_kv(text: str | None) -> dict[str, Any]:
     return out
 
 
-def _composed(tool: str) -> str:
-    return PREFIX + tool.upper().replace("-", "_")
-
-
 def _inventory() -> list[str]:
     """Canonical hyphen tool names, one per line; missing names are simply absent."""
     try:

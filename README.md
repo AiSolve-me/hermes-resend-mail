@@ -113,7 +113,7 @@ has. Open the pane at `/resend`.
 | `not_allowed` | The plugin has no `mcp_allowlist` grant for `resend`; the pane shows the line to add. |
 | `unavailable` | The plugin context or the config could not be read; retry. |
 
-From every non-`ready` state the pane offers **Open Connectors** and **Refresh**.
+Every non-`ready` state offers **Refresh**; all but `not_allowed` also offer **Open Connectors**.
 
 ## Limitations
 
