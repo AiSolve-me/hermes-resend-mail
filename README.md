@@ -69,6 +69,24 @@ The pane follows the app language (English and Hungarian bundles).
 - **No credentials in the plugin.** Authentication belongs to the MCP server entry or
   the connector in Hermes.
 
+## Disclosure
+
+- **Network:** every action calls Resend through the MCP server or connector Hermes
+  already has (`mcp_servers.resend`, for example `https://mcp.resend.com/mcp`, or the
+  hosted `resend_mcp` connector). The plugin opens no other network connection;
+  email HTML is shown in a sandbox that blocks remote content until the user allows
+  images.
+- **Sends and changes mail on request:** sending, replying, forwarding, deleting
+  threads and every other write tool run only after the user confirms them in the
+  pane; opening an unread thread marks it read.
+- **No credentials, files or background work:** the plugin stores no secrets, reads
+  no files outside its own directory, runs no shell commands and starts no
+  background processes. It keeps no telemetry.
+- **Hermes internals:** the bridge reaches the configured MCP server and the hosted
+  connector through Hermes modules that are not yet part of the public plugin API
+  (`tools.mcp.*`, `tools.connectors.*`, `hermes_cli.mcp_config`); a public seam has
+  been requested upstream.
+
 ## Requirements
 
 - A Resend account (a verified domain to send to addresses other than your own).
