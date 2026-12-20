@@ -125,11 +125,15 @@ Every non-`ready` state offers **Refresh**; all but `not_allowed` also offer **O
 
 ## Development and tests
 
+Point the tests at a hermes-agent checkout (with `node_modules` installed); no host
+path is hard-coded:
+
 ```bash
-env -u PYTHONPATH /usr/local/lib/hermes-agent/venv/bin/python3 -m pytest -q
-node --test desktop/tests/*.test.mjs
-HERMES_DESKTOP_SRC=/path/to/hermes-agent/apps/desktop/src \
-  node desktop/tests/check-disk-plugin.mjs desktop/plugin.js
+export HERMES_AGENT_DIR=/path/to/hermes-agent              # pytest imports hermes_cli from here
+export HERMES_DESKTOP_SRC=$HERMES_AGENT_DIR/apps/desktop/src  # react/jsdom from $HERMES_AGENT_DIR/node_modules
+"$HERMES_AGENT_DIR/venv/bin/python3" -m pytest -q          # or any Python that can import hermes_cli
+node --test desktop/tests/*.test.mjs                       # HERMES_NODE_MODULES overrides the node_modules dir
+node desktop/tests/check-disk-plugin.mjs desktop/plugin.js
 ```
 
 ## License

@@ -1,5 +1,7 @@
-// A desktop plugin teszt-stubja: az SDK komponenseket egyszeru DOM elemekre csereli. A Select nativ <select>, mert a valodi SDK Radix selectet hasznal.
-import React from '/home/github/projects/hermes-agent/node_modules/react/index.js';
+// Desktop plugin test stub: SDK components become plain DOM elements; Select is a native <select> (the real SDK uses Radix).
+import path from 'node:path'
+import { NM } from './paths.mjs'
+const React = (await import(path.join(NM, 'react/index.js'))).default
 
 function stub(name, render) {
   return function Stub(props) {
