@@ -1,9 +1,9 @@
 /**
  * resend-mail — Desktop pane over the Hermes-managed official Resend MCP.
  * One file, no JSX: jsx/jsxs from the runtime. Data via ctx.rest, every route
- * answers 200 and the ok field decides. The gate shows until the Resend
- * connector is ready; from there it links to Hermes Connectors instead of
- * asking for keys or running its own OAuth flow.
+ * answers 200 and the ok field decides. The gate shows until the Resend MCP
+ * is configured, granted to this plugin and connected; it explains the missing
+ * step instead of asking for keys or running its own OAuth flow.
  * All UI copy lives in MESSAGES (en default, hu bundle) and follows the app
  * locale through the plugin i18n SDK; registration-time labels use ctx.i18n.t.
  */
@@ -23,16 +23,21 @@ const MESSAGES = {
     page: { title: 'Resend', loading: 'Loading…' },
     gate: {
       not_connected: {
-        title: 'Resend is not connected',
-        body: 'Connect your Resend account in Hermes first: this panel works through the built-in resend_mcp connector.'
+        title: 'Resend MCP is not connected',
+        body: 'This panel works through the official Resend MCP. Add it with "hermes mcp add resend --url https://mcp.resend.com/mcp --auth oauth", sign in, then restart the gateway.'
       },
       disabled: {
-        title: 'Resend is disabled',
-        body: 'Enable the built-in resend_mcp connector in Hermes before using this panel.'
+        title: 'Resend MCP is disabled',
+        body: 'The resend server is switched off in mcp_servers. Enable it, then restart the gateway.'
+      },
+      not_allowed: {
+        title: 'Allow resend-mail to use the Resend MCP',
+        body: 'Plugins get no MCP access by default. Add this line under plugins.entries in config.yaml, then refresh:',
+        hint: 'resend-mail:\n  mcp_allowlist: [resend]'
       },
       unavailable: {
-        title: 'Resend connector is unavailable',
-        body: 'The Resend connector could not be reached. Try refreshing the panel.'
+        title: 'Resend MCP is unavailable',
+        body: 'The Resend MCP could not be reached. Try refreshing the panel; if it persists, restart the gateway.'
       },
       open: 'Open Connectors',
       refresh: 'Refresh'
@@ -104,10 +109,10 @@ const MESSAGES = {
       loading: 'Loading…', empty: 'Nothing here yet.', refresh: 'Refresh', prev: 'Previous', next: 'Next', back: 'Back',
       actions: 'Actions', details: 'Details', close: 'Close', copyId: 'Copy ID', noParent: 'Create an inbox first.',
       showSecrets: 'Show secrets', hideSecrets: 'Hide secrets', groupsLabel: 'Sections',
-      unavailable: (tab, backend, missing) => `${tab} is not available: the ${backend} does not offer the tools it needs${missing ? ` (${missing})` : ''}. With the hosted Resend connector the inbox, and several other, tools are missing; the official Resend MCP (mcp_servers.resend) provides them.`,
+      unavailable: (tab, backend, missing) => `${tab} is not available: the ${backend} does not offer the tools it needs${missing ? ` (${missing})` : ''}.`,
       toolsFailed: err => `The Resend tool list could not be loaded: ${err}`,
-      truncated: line => `The Resend backend answered "${line}" but sent no rows. The hosted Resend connector returns only the first line of list results; the official Resend MCP (mcp_servers.resend) returns the full list.`,
-      backend: { mcp: 'official Resend MCP', connector: 'hosted Resend connector', unknown: 'current Resend backend' }
+      truncated: line => `The Resend backend answered "${line}" but sent no rows. Refresh the list; if it stays empty, the Resend MCP cut the result off.`,
+      backend: { mcp: 'official Resend MCP', unknown: 'Resend MCP' }
     },
     toolLabels: {
       'create-file-upload': 'Upload file',
@@ -367,16 +372,21 @@ const MESSAGES = {
     page: { title: 'Resend', loading: 'Betöltés…' },
     gate: {
       not_connected: {
-        title: 'Resend nincs csatlakozva',
-        body: 'Először csatlakozz a Resend fiókhoz a Hermesben: ezt a panelet a beépített resend_mcp csatlakozón keresztül lehet használni.'
+        title: 'A Resend MCP nincs csatlakozva',
+        body: 'Ez a panel a hivatalos Resend MCP-n keresztül működik. Add hozzá: "hermes mcp add resend --url https://mcp.resend.com/mcp --auth oauth", jelentkezz be, majd indítsd újra a gatewayt.'
       },
       disabled: {
-        title: 'A Resend le van tiltva',
-        body: 'Engedélyezd a beépített resend_mcp csatlakozót a Hermesben, mielőtt használnád ezt a panelet.'
+        title: 'A Resend MCP le van tiltva',
+        body: 'A resend szerver ki van kapcsolva az mcp_servers alatt. Kapcsold be, majd indítsd újra a gatewayt.'
+      },
+      not_allowed: {
+        title: 'Engedélyezd a resend-mail pluginnak a Resend MCP-t',
+        body: 'A pluginok alapból nem érhetik el az MCP-szervereket. Írd be ezt a config.yaml plugins.entries része alá, majd frissíts:',
+        hint: 'resend-mail:\n  mcp_allowlist: [resend]'
       },
       unavailable: {
-        title: 'A Resend csatlakozót nem sikerült elérni',
-        body: 'A Resend csatlakozót nem lehetett elérni. Próbáld frissíteni a panelet.'
+        title: 'A Resend MCP nem érhető el',
+        body: 'A Resend MCP-t nem sikerült elérni. Frissítsd a panelt; ha nem segít, indítsd újra a gatewayt.'
       },
       open: 'Csatlakozók megnyitása',
       refresh: 'Frissítés'
@@ -448,10 +458,10 @@ const MESSAGES = {
       loading: 'Betöltés…', empty: 'Itt még nincs semmi.', refresh: 'Frissítés', prev: 'Előző', next: 'Következő', back: 'Vissza',
       actions: 'Műveletek', details: 'Adatok', close: 'Bezárás', copyId: 'ID másolása', noParent: 'Előbb hozz létre egy postafiókot.',
       showSecrets: 'Titkos adatok mutatása', hideSecrets: 'Titkos adatok elrejtése', groupsLabel: 'Részek',
-      unavailable: (tab, backend, missing) => `A(z) ${tab} nem érhető el: a(z) ${backend} nem adja a szükséges eszközöket${missing ? ` (${missing})` : ''}. A beépített Resend connectorból hiányoznak az inbox- és több más eszköz; a hivatalos Resend MCP (mcp_servers.resend) ezeket is tudja.`,
+      unavailable: (tab, backend, missing) => `A(z) ${tab} nem érhető el: a(z) ${backend} nem adja a szükséges eszközöket${missing ? ` (${missing})` : ''}.`,
       toolsFailed: err => `A Resend eszközlista nem tölthető be: ${err}`,
-      truncated: line => `A Resend-kapcsolat ezt válaszolta: „${line}”, de sorokat nem küldött. A beépített Resend connector a listákból csak az első sort adja vissza; a hivatalos Resend MCP (mcp_servers.resend) a teljes listát.`,
-      backend: { mcp: 'hivatalos Resend MCP', connector: 'beépített Resend connector', unknown: 'jelenlegi Resend-kapcsolat' }
+      truncated: line => `A Resend-kapcsolat ezt válaszolta: „${line}”, de sorokat nem küldött. Frissítsd a listát; ha üres marad, a Resend MCP levágta az eredményt.`,
+      backend: { mcp: 'hivatalos Resend MCP', unknown: 'Resend MCP' }
     },
     toolLabels: {
       'create-file-upload': 'Fájl feltöltése',
@@ -746,7 +756,7 @@ function apiError(r, t) {
 const isKeyword = w => /^(batch|new|to|from)$/.test(w)
 const groupOf = (tool, t) => tool.split('-').slice(1).find(w => !isKeyword(w)) || t('workspace.other')
 
-const GATE_STATES = ['not_connected', 'disabled', 'unavailable']
+const GATE_STATES = ['not_connected', 'disabled', 'not_allowed', 'unavailable']
 
 function Gate({ status, onStatus }) {
   const t = usePluginI18n(PLUGIN_ID)
@@ -767,7 +777,8 @@ function Gate({ status, onStatus }) {
   return jsxs('section', { style: { maxWidth: 560, padding: 24, display: 'grid', gap: 12 }, children: [
     jsx('h2', { children: title }),
     jsx('p', { children: desc }),
-    jsx(Button, { variant: 'default', disabled: busy, onClick: () => host.navigate('/capabilities?tab=connectors'), children: t('gate.open') }, 'open'),
+    state === 'not_allowed' ? jsx('pre', { style: { margin: 0, padding: 12, borderRadius: 6, background: 'var(--muted, rgba(127,127,127,.12))', fontSize: 13 }, children: t('gate.not_allowed.hint') }) : null,
+    state === 'not_allowed' ? null : jsx(Button, { variant: 'default', disabled: busy, onClick: () => host.navigate('/capabilities?tab=connectors'), children: t('gate.open') }, 'open'),
     jsx(Button, { disabled: busy, onClick: refresh, children: t('gate.refresh') }, 'refresh'),
     err ? jsx(ErrorState, { title: err }) : null
   ]})
@@ -780,7 +791,7 @@ function Page() {
     try { setStatus(await api('/status')) } catch (e) { setStatus({ ok: false, error: String(e.message || e) }) }
   }
   useEffect(() => { load() }, [])
-  // optimistic: the workspace renders at once; the gate only replaces it when the connector is not ready
+  // optimistic: the workspace renders at once; the gate only replaces it when the MCP is not ready
   if (status && status.ok !== true) return jsx(ErrorState, { title: apiError(status, t) })
   if (status && status.state !== 'ready') return jsx(Gate, { status, onStatus: setStatus })
   return jsx(Workspace, { account: status ? status.account : '', backend: status ? status.backend : '' })
@@ -1139,7 +1150,7 @@ function ResourceView({ id }) {
     err ? jsx(ErrorState, { title: err }) : null,
     (res.list || res.auto) && rows === null && !err ? jsx(EmptyState, { title: t('res.loading') }) : null,
     res.auto && text ? jsx(ResultText, { text }) : null,
-    // 'Found 3 domains:' with no rows = the backend cut the list off after its summary line (hosted connector)
+    // 'Found 3 domains:' with no rows = the backend cut the list off after its summary line 
     res.list && rows && !rows.length && !err && /^\s*Found\s+[1-9]\d*\b/.test(text) ? jsx(ErrorState, { title: t('res.truncated', maskSecrets(text.trim().split('\n')[0])) }) : null,
     res.list && rows && !rows.length && !err && !/^\s*Found\s+[1-9]\d*\b/.test(text) ? jsx(EmptyState, { title: text && !/^\s*$/.test(text) && parseRecords(text).length === 0 ? maskSecrets(text.trim().split('\n')[0]) : t('res.empty') }) : null,
     rows && rows.length ? jsx('div', { style: { border: '1px solid var(--color-border)', borderRadius: 'var(--radius)', overflow: 'auto' }, children: jsxs('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 13 }, children: [
@@ -1209,7 +1220,7 @@ function Workspace({ account, backend }) {
 
 let osApi = null
 const PAGE_SIZE = 25
-const RECENT_SIZE = 100  // connector max per list call; the 'latest 100' scope filters across one such page
+const RECENT_SIZE = 100  // MCP max per list call; the 'latest 100' scope filters across one such page
 
 // created_at "2026-12-19 03:05:04.402000+00" within [from, to] (YYYY-MM-DD, local days, inclusive)
 function inRange(raw, from, to) {
@@ -1280,7 +1291,7 @@ function emailDoc(html, remote) {
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>html{background:Canvas;color:CanvasText}</style></head><body>${html}</body></html>`
 }
 
-// ---- Compose / send (send-email over the connector, confirm-gated) ----
+// ---- Compose / send (send-email over the MCP, confirm-gated) ----
 
 const ADDRESS = /^(?:[^<>@\s]+\s*<\s*[^<>@\s]+@[^<>@\s]+\.[^<>@\s]+\s*>|[^<>@\s]+@[^<>@\s]+\.[^<>@\s]+)$/
 const splitAddresses = raw => String(raw || '').split(/[,;\n]/).map(s => s.trim()).filter(Boolean)
@@ -1790,7 +1801,7 @@ function InboxView() {
   }, [reload])
 
   const search = q.trim()
-  // one request per (inbox, folder, unread filter, query, page); the connector cannot filter further
+  // one request per (inbox, folder, unread filter, query, page); the MCP cannot filter further
   const queryKey = `${inboxId}|${folder}|${unreadOnly ? 1 : 0}|${search}|${paging.after}|${paging.before}|${reload}`
   useEffect(() => { setSelected([]) }, [queryKey])  // a new list starts with nothing selected
   useEffect(() => {

@@ -1,100 +1,73 @@
-"""Bridge between the resend-mail Desktop pane and Hermes' Resend integration.
+"""Bridge between the resend-mail Desktop pane and the official Resend MCP.
 
-The pane talks to whichever Resend backend Hermes has configured: the official
-remote Resend MCP server (`mcp_servers.resend`, when it is enabled) or the hosted
-`resend_mcp` connector as the fallback. This module never configures, starts or
-authenticates a server of its own: it reads the connection state, describes the
-tools and dispatches calls through the selected backend.
+Public plugin API only: the server entry and the plugin's mcp_allowlist are read
+with hermes_cli.config, the connected tools with ctx.inventory(), and every call
+goes through ctx.call_mcp; input schemas ship in docs/tool-schemas.json. This module never configures, starts or authenticates
+a server; the operator adds mcp_servers.resend and grants it to the plugin.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import re
-import threading
 import time
-import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-BACKEND_MCP = "resend"  # mcp_servers key of the official remote Resend MCP
-CONNECTOR = "resend_mcp"
+BACKEND_MCP = "resend"  # mcp_servers key of the official Resend MCP
+PLUGIN_ID = "resend-mail"
 MCP_PREFIX = f"mcp__{BACKEND_MCP}__"
-# A client pagination helper exposed by the MCP servers, not a Resend tool.
 _MCP_SKIP = {"get-more-tools"}  # canonical (hyphen) form, compared after _mcp_tool_name
-PREFIX = f"connectors__{CONNECTOR}__"
 INVENTORY_PATH = Path(__file__).resolve().parent / "docs" / "tool-inventory.txt"
-CHUNK_SIZE = 10  # gateway describe goes 'unreachable' at 40 names (live probe 2026-12-19)
-
-# Canonical Resend tool names use hyphens; the connector wire name upper-cases them
-# and maps "-" to "_" (list-emails -> LIST_EMAILS).
+SCHEMAS_PATH = INVENTORY_PATH.with_name("tool-schemas.json")  # input schemas of the inventory tools
+CALL_TIMEOUT = 60.0
 NAME_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*\Z")
 READ_ONLY = re.compile(r"^(list|get|search)-")
 DESTRUCTIVE = re.compile(r"^(remove|cancel|revoke|rotate|batch-remove|stop)-")
+GRANT_HINT = f"plugins.entries.{PLUGIN_ID}.mcp_allowlist: [{BACKEND_MCP}]"
+
+_ctx = None  # the PluginContext Hermes passes to register(); set by __init__.register
+
+
+def set_context(ctx) -> None:
+    global _ctx
+    _ctx = ctx
 
 
 def _core() -> SimpleNamespace:
-    """Single import seam into Hermes core; tests pass a fake instead."""
-    from tools.connectors.dispatch import dispatch_connector_call
-    from tools.connectors.gateway.bridge import connector_describe
-    from tools.connectors.tool import manage_connections
+    """The only seam into Hermes, all public plugin API; tests pass a fake instead.
 
+    config: hermes_cli.config.load_config; tools: ctx.inventory() (registered tool
+    names and descriptions, also under plugins.isolation: host); calls: ctx.call_mcp
+    (operator allowlist, timeout, Hermes' native MCP client).
+    """
+    from hermes_cli.config import load_config
+
+    ctx = _ctx
     return SimpleNamespace(
-        status_json=lambda: manage_connections(
-            {"action": "status", "kind": "hosted", "query": CONNECTOR}
-        ),
-        describe=connector_describe,
-        dispatch=dispatch_connector_call,
+        config=lambda: load_config() or {},
+        tools=lambda: [] if ctx is None else [(t.name, t.description or "") for t in ctx.inventory().tools],
+        call_mcp=None if ctx is None else ctx.call_mcp,
     )
 
 
-def _mcp_core() -> SimpleNamespace:
-    """Single import seam into Hermes' MCP core; tests pass a fake instead."""
-    from hermes_cli.mcp_config import _get_mcp_servers
-    from tools.mcp.manager import get_mcp_status, register_mcp_servers
-    from tools.mcp.schema import mcp_prefixed_tool_name
-    from tools.registry import registry
-
-    return SimpleNamespace(
-        get_mcp_servers=_get_mcp_servers,
-        get_mcp_status=get_mcp_status,
-        register_mcp_servers=register_mcp_servers,
-        prefixed=mcp_prefixed_tool_name,
-        tool_names=registry.get_all_tool_names,
-        get_schema=registry.get_schema,
-        dispatch=registry.dispatch,
-    )
-
-
-def _backend(core) -> str:
-    """'mcp' when the official remote Resend MCP is configured and enabled, else 'connector'."""
-    get_servers = getattr(core, "get_mcp_servers", None)
-    if get_servers is None:  # a connector core knows nothing about MCP servers
-        return "connector"
+def _schemas() -> dict:
     try:
-        servers = get_servers() or {}
-    except Exception:
-        return "connector"
-    cfg = servers.get(BACKEND_MCP)
-    if not isinstance(cfg, dict):
-        return "connector"
-    if cfg.get("enabled") is False or cfg.get("disabled") is True:
-        return "connector"
-    return "mcp"
+        return json.loads(SCHEMAS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
 
 
-def backend(core=None) -> str:
-    """Selected backend: 'mcp' (official remote Resend MCP) or 'connector' (hosted connector)."""
-    return _backend(core or _mcp_core())
+def _server_cfg(cfg: dict) -> Any:
+    servers = cfg.get("mcp_servers") or (cfg.get("mcp") or {}).get("servers") or {}
+    return servers.get(BACKEND_MCP) if isinstance(servers, dict) else None
 
 
-def _resolve(core=None) -> tuple[SimpleNamespace, str]:
-    """(core, backend): an explicit core decides by its interface, None selects by config."""
-    if core is not None:
-        return core, _backend(core)
-    mcp = _mcp_core()
-    return (mcp, "mcp") if _backend(mcp) == "mcp" else (_core(), "connector")
+def _allowed(cfg: dict) -> bool:
+    entry = ((cfg.get("plugins") or {}).get("entries") or {}).get(PLUGIN_ID) or {}
+    allow = entry.get("mcp_allowlist") if isinstance(entry, dict) else None
+    return isinstance(allow, list) and BACKEND_MCP in [str(x) for x in allow]
 
 
 def _fail(code: str, message: str) -> dict:
@@ -137,7 +110,7 @@ def _number(value: str) -> Any:
 
 
 def parse_list(text: str | None) -> list[dict[str, Any]]:
-    """Parse the connector's human list into rows of snake_case key/value pairs.
+    """Parse the Resend MCP's human list into rows of snake_case key/value pairs.
 
     Each '- Key: value | Key: value' line is split on ' | ' and keyed by snake_case;
     lines without an ID (or the 'No ... found.' empty result) are dropped.
@@ -233,10 +206,6 @@ def parse_kv(text: str | None) -> dict[str, Any]:
     return out
 
 
-def _composed(tool: str) -> str:
-    return PREFIX + tool.upper().replace("-", "_")
-
-
 def _inventory() -> list[str]:
     """Canonical hyphen tool names, one per line; missing names are simply absent."""
     try:
@@ -246,94 +215,49 @@ def _inventory() -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 
 
-def _status(row: dict) -> dict:
-    out = {"ok": True, "state": "ready"}
-    for account in row.get("accounts") or []:
-        if account.get("active") and account.get("label"):
-            out["account"] = account["label"]
-            break
-    return out
-
-
 def status(core=None) -> dict:
-    """Connection state of the selected backend (MCP or connector).
+    """Readiness of the official Resend MCP for this plugin, read-only.
 
-    ready / not_connected / disabled / unavailable. The row is a single MCP server
-    or a single connector entry; a missing row, a not-yet-connected row and a
-    disabled row are distinct for the pane, and an exception from the core degrades
-    to unavailable instead of raising. The result carries the backend name the pane
-    should pair its next call with.
+    not_connected: no mcp_servers.resend, or Hermes has not connected it yet;
+    disabled: the server entry is switched off; not_allowed: the operator has not
+    granted it in the plugin's mcp_allowlist; unavailable: the plugin context or
+    the config could not be read.
     """
-    core, name = _resolve(core)
-    if name == "mcp":
-        return _mcp_status(core)
+    core = core or _core()
+    base = {"ok": True, "backend": "mcp"}
+    if core.call_mcp is None:
+        return {**base, "state": "unavailable", "error": "The resend-mail plugin is not loaded in this Hermes process."}
     try:
-        raw = core.status_json()
-        payload = json.loads(raw) if isinstance(raw, str) else raw
-        row = next(
-            (r for r in (payload or {}).get("connectors") or [] if r.get("connector") == CONNECTOR),
-            None,
-        )
-    except Exception as exc:  # core unreachable, bad JSON, gateway dark
-        return {"ok": True, "state": "unavailable", "error": str(exc) or "Resend connector is unavailable.", "backend": "connector"}
-    if row is None:
-        return {"ok": True, "state": "not_connected", "backend": "connector"}
-    if row.get("connected"):
-        if row.get("enabled"):
-            return {**_status(row), "backend": "connector"}
-        return {"ok": True, "state": "disabled", "backend": "connector"}
-    # not connected: an explicit disabled row is still disabled, otherwise needs auth
-    return {"ok": True, "state": "disabled" if not row.get("enabled") else "not_connected", "backend": "connector"}
+        cfg = core.config()
+        server = _server_cfg(cfg)
+        if not isinstance(server, dict):
+            return {**base, "state": "not_connected"}
+        if server.get("enabled") is False or server.get("disabled") is True:
+            return {**base, "state": "disabled"}
+        if not _allowed(cfg):
+            return {**base, "state": "not_allowed", "grant": GRANT_HINT}
+        if not any(name.startswith(MCP_PREFIX) for name, _ in core.tools()):
+            return {**base, "state": "not_connected"}
+    except Exception as exc:  # config or registry unreadable
+        return {**base, "state": "unavailable", "error": str(exc) or type(exc).__name__}
+    return {**base, "state": "ready"}
 
 
-def _mcp_status(core) -> dict:
-    """Connection state of the official remote Resend MCP server.
-
-    The dashboard process connects lazily, so register first; registered tools mean ready.
-    """
-    try:
-        _ensure_registered(core)
-        if any(name.startswith(MCP_PREFIX) for name in core.tool_names()):
-            return {"ok": True, "state": "ready", "backend": "mcp"}
-        rows = core.get_mcp_status()
-        row = next((r for r in rows or [] if r.get("name") == BACKEND_MCP), None)
-    except Exception as exc:  # MCP core dark
-        return {"ok": True, "state": "unavailable", "error": str(exc) or "Resend MCP is unavailable.", "backend": "mcp"}
-    if row is None:
-        return {"ok": True, "state": "not_connected", "backend": "mcp"}
-    if row.get("disabled") or row.get("status") == "disabled":
-        return {"ok": True, "state": "disabled", "backend": "mcp"}
-    if row.get("connected"):
-        return {"ok": True, "state": "ready", "backend": "mcp"}
-    return {"ok": True, "state": "not_connected", "backend": "mcp"}
-
-
-TOOLS_TTL = 600.0  # connector describe takes ~8 s for 15 chunks; the tool set rarely changes
-_tools_cache: dict[str, dict[str, Any]] = {}  # backend -> {"at": monotonic, "value": result}
-_REGISTER_LOCK = threading.Lock()
-_REGISTERED: set[str] = set()
-_LAST_REGISTER_TRY: dict[str, float] = {}
-REGISTER_TIMEOUT = 30.0
-REGISTER_RETRY = 60.0
+TOOLS_TTL = 600.0  # the tool set rarely changes
+_tools_cache: dict[str, Any] = {}  # {"at": monotonic, "value": result}
 
 
 def list_tools(core=None, *, now=time.monotonic) -> dict:
-    """Describe the selected backend's tools, cached per backend for TOOLS_TTL.
-
-    An injected core is always described (never cached); the real core caches so a
-    long tool list is not described on every pane refresh.
-    """
-    if core is None:
-        core, name = _resolve(None)
-        cached = _tools_cache.get(name)
-        if cached is not None and cached.get("value") is not None and now() - cached["at"] < TOOLS_TTL:
-            return cached["value"]
-        result = _mcp_tools(core) if name == "mcp" else _list_tools(core)
-        if result.get("tools"):  # never cache an empty/failed describe
-            _tools_cache[name] = {"at": now(), "value": result}
-        return result
-    name = _backend(core)
-    return _mcp_tools(core) if name == "mcp" else _list_tools(core)
+    """Describe the Resend MCP tools Hermes connected; the real core is cached for TOOLS_TTL."""
+    if core is not None:
+        return _mcp_tools(core)
+    cached = _tools_cache.get("value")
+    if cached is not None and now() - _tools_cache["at"] < TOOLS_TTL:
+        return cached
+    result = _mcp_tools(_core())
+    if result.get("tools"):  # never cache an empty describe
+        _tools_cache.update(at=now(), value=result)
+    return result
 
 
 def _mcp_tool_name(name: str) -> str:
@@ -341,58 +265,20 @@ def _mcp_tool_name(name: str) -> str:
     return name[len(MCP_PREFIX):].replace("_", "-")
 
 
-def _register_mcp(core, cfg: dict) -> None:
-    register = getattr(core, "register_mcp_servers", None)
-    if register is None:
-        return
-    try:
-        register({BACKEND_MCP: cfg})
-    except Exception:
-        # best effort: a failed registration shows up as a missing tool, not as a stack trace
-        pass
-
-
-def _ensure_registered(core) -> None:
-    """Register the server once in a thread when the registry does not know its tools yet."""
-    if BACKEND_MCP in _REGISTERED:
-        return
-    with _REGISTER_LOCK:
-        if BACKEND_MCP in _REGISTERED:
-            return
-        if any(name.startswith(MCP_PREFIX) for name in core.tool_names()):
-            _REGISTERED.add(BACKEND_MCP)
-            return
-        try:
-            cfg = (core.get_mcp_servers() or {}).get(BACKEND_MCP) or {}
-        except Exception:
-            cfg = {}
-        now = time.monotonic()
-        if now - _LAST_REGISTER_TRY.get(BACKEND_MCP, -REGISTER_RETRY) < REGISTER_RETRY:
-            return  # a recent attempt failed: do not stall every request on a dead server
-        _LAST_REGISTER_TRY[BACKEND_MCP] = now
-        thread = threading.Thread(target=_register_mcp, args=(core, cfg), daemon=True)
-        thread.start()
-        thread.join(REGISTER_TIMEOUT)  # bounded: a hung connect must not freeze the routes
-        # only a registration that produced tools counts; a failure is retried after REGISTER_RETRY
-        if any(name.startswith(MCP_PREFIX) for name in core.tool_names()):
-            _REGISTERED.add(BACKEND_MCP)
-
-
 def _mcp_tools(core) -> dict:
-    """Describe the official MCP server's tools from the registry, in the same item shape."""
-    _ensure_registered(core)
+    """The Resend tools Hermes has connected, with their shipped input schemas."""
+    schemas = _schemas()
     tools = []
-    for name in core.tool_names():
+    for name, description in core.tools():
         if not name.startswith(MCP_PREFIX):
             continue
         tool = _mcp_tool_name(name)
         if tool in _MCP_SKIP:  # a client pagination helper, not a Resend tool
             continue
-        schema = core.get_schema(name) or {}
         tools.append({
             "tool": tool,
-            "description": schema.get("description", ""),
-            "schema": schema.get("parameters") or schema.get("inputSchema") or schema,
+            "description": description,
+            "schema": schemas.get(tool) or {"type": "object", "properties": {}},
             "read_only": bool(READ_ONLY.match(tool)),
             "destructive": bool(DESTRUCTIVE.match(tool)),
         })
@@ -400,40 +286,8 @@ def _mcp_tools(core) -> dict:
     return {"ok": True, "tools": tools}
 
 
-def _list_tools(core) -> dict:
-    """Describe the connector's tools, in chunks so no single gateway call is huge.
-
-    Only names the connector actually returns are kept; the inventory is the
-    canonical hyphen list, the wire name is its upper-cased "_" form.
-    """
-    inventory = _inventory()
-    tools = []
-    for start in range(0, len(inventory), CHUNK_SIZE):
-        chunk = inventory[start:start + CHUNK_SIZE]
-        wanted = {_composed(tool): tool for tool in chunk}
-        leg = core.describe(list(wanted))
-        payload = leg if isinstance(leg, dict) else getattr(leg, "payload", None) or {}
-        for composed, info in (payload.get("tools") or {}).items():
-            tool = wanted.get(composed)
-            if tool is None:  # not in our inventory: never surface it
-                continue
-            info = info or {}
-            tools.append({
-                "tool": tool,
-                "description": info.get("description", ""),
-                "schema": info.get("parameters") or {"type": "object", "properties": {}},
-                "read_only": bool(READ_ONLY.match(tool)),
-                "destructive": bool(DESTRUCTIVE.match(tool)),
-            })
-    tools.sort(key=lambda t: t["tool"])
-    return {"ok": True, "tools": tools}
-
-
 def _text(data: Any) -> str | None:
-    """Unwrap the connector's response.data or the MCP result envelope to the text string.
-
-    The connector nests its formatted text as response.data = {"data": "<text>"} and
-    the MCP dispatcher returns {"result": "<text>"}; both are unwrapped here.
+    """Unwrap a {"result": "<text>"} / {"data": "<text>"} envelope to the text string.
     Returns None for any other shape so callers report it instead of showing an empty success.
     """
     for _ in range(4):
@@ -445,92 +299,51 @@ def _text(data: Any) -> str | None:
     return data if isinstance(data, str) else None
 
 
-UNEXPECTED = "The Resend connector returned an unexpected response format."
+UNEXPECTED = "The Resend MCP returned an unexpected response format."
 
 
 async def _invoke(tool: str, args: dict[str, Any], core: SimpleNamespace) -> tuple[Any, str | None]:
-    """Dispatch one canonical tool through the gateway.
-
-    Returns (data, None) on success or (None, error) on failure; the gateway
-    failure is a tool error, never a stack trace.
-    """
+    """Call one canonical tool through ctx.call_mcp; (data, None) or (None, error), never a raise."""
+    if core.call_mcp is None:
+        return None, "The resend-mail plugin is not loaded in this Hermes process."
     try:
-        raw = await asyncio.to_thread(core.dispatch, _composed(tool), args or {}, f"resend-mail-{uuid.uuid4().hex}")
+        env = await asyncio.to_thread(core.call_mcp, BACKEND_MCP, tool, dict(args or {}), CALL_TIMEOUT)
+    except PermissionError:
+        return None, f"resend-mail may not call the Resend MCP yet. Add {GRANT_HINT} to config.yaml."
     except Exception as exc:
         return None, str(exc) or type(exc).__name__
-    try:
-        result = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return None, "Dispatch returned an unparseable response."
-    if not isinstance(result, dict):
-        return None, "Dispatch returned an unexpected response."
-    if result.get("error"):
-        return None, str(result["error"])
-    response = result.get("response")
-    if isinstance(response, dict):
-        if response.get("successful") is False:
-            return None, str(response.get("error") or "Tool call failed.")
-        return response.get("data"), None
-    return result.get("data"), None
-
-
-async def _mcp_invoke(tool: str, args: dict[str, Any], core: SimpleNamespace) -> tuple[Any, str | None]:
-    """Dispatch one canonical tool through the official MCP server.
-
-    The registry answers with a JSON string carrying {"result": "<text>"} on success
-    or {"error": ...} on failure; unwrap both instead of showing the envelope as output.
-    Returns (data, None) on success or (None, error) on failure.
-    """
-    try:
-        await asyncio.to_thread(_ensure_registered, core)  # a call can be the first request of the process
-        raw = await asyncio.to_thread(core.dispatch, core.prefixed(BACKEND_MCP, tool), args or {})
-    except Exception as exc:
-        return None, str(exc) or type(exc).__name__
-    try:
-        result = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return None, "Dispatch returned an unparseable response."
-    if not isinstance(result, dict):
-        return None, "Dispatch returned an unexpected response."
-    if result.get("error"):
-        return None, str(result["error"])
+    if not isinstance(env, dict):
+        return None, UNEXPECTED
+    if env.get("ok") is not True:
+        return None, str(env.get("error") or "Tool call failed.")
+    result = env.get("result")
     text = _text(result)
     if text is not None:
         return _CONVERSATION_TAIL.sub("", text), None
-    structured = result.get("result")
-    if isinstance(structured, (dict, list)):
-        return structured, None  # structured content, not formatted text
-    return None, "Dispatch returned an unexpected response."
+    if isinstance(result, (dict, list)):
+        return result, None  # structured content, not formatted text
+    return None, UNEXPECTED
 
 
 async def call(tool: str, args: dict[str, Any], *, confirm: bool, core=None) -> dict:
-    """Dispatch one canonical tool name through the selected backend (MCP or connector).
+    """Call one canonical tool on the Resend MCP.
 
     The write gate is enforced here, not in the pane: a tool outside READ_ONLY
     needs an explicit confirm, and a name that is not a canonical inventory entry
-    never reaches the backend at all.
+    never reaches the MCP at all.
     """
-    core, name = _resolve(core)
+    core = core or _core()
     if not NAME_RE.fullmatch(tool or ""):
         return _fail("unknown_tool", f"Unknown Resend tool: {tool}")
     if tool not in _inventory():
         return _fail("unknown_tool", f"Unknown Resend tool: {tool}")
     if not READ_ONLY.match(tool) and not confirm:
         return _fail("confirm_required", f"{tool} changes data; confirmation required.")
-    if name == "mcp":
-        data, error = await _mcp_invoke(tool, args, core)
-    else:
-        data, error = await _invoke(tool, args, core)
+    data, error = await _invoke(tool, args, core)
     if error is not None:
         return _fail("tool_error", error)
-    # both backends hand the pane the formatted text when there is one ({"data": text} -> text)
     text = _text(data)
     return {"ok": True, "result": text if text is not None else data}
-
-
-async def _dispatch(name: str, tool: str, args: dict[str, Any], core) -> tuple[Any, str | None]:
-    """Route one read through the selected backend."""
-    return await (_mcp_invoke if name == "mcp" else _invoke)(tool, args, core)
 
 
 MAX_PAGE = 100
@@ -556,14 +369,14 @@ async def list_emails(
     before: str | None = None,
     core=None,
 ) -> dict:
-    """List one page of sent or received emails through the connector.
+    """List one page of sent or received emails.
 
-    Read-only, so no confirmation is needed. Below the connector's 100-row cap it
+    Read-only, so no confirmation is needed. Below the MCP's 100-row cap it
     asks for limit+1 rows; has_more also honours the '(more available)' header.
     """
     if kind not in EMAIL_KINDS:
         return _fail("bad_kind", f"Unknown email kind: {kind}")
-    core, name = _resolve(core)
+    core = core or _core()
     try:
         limit = int(limit)
     except (TypeError, ValueError):
@@ -574,7 +387,7 @@ async def list_emails(
         args["after"] = after
     if before is not None:
         args["before"] = before
-    data, error = await _dispatch(name, _email_tool(kind, "list"), args, core)
+    data, error = await _invoke(_email_tool(kind, "list"), args, core)
     if error is not None:
         return _fail("tool_error", error)
     text = _text(data)
@@ -589,7 +402,7 @@ async def list_emails(
         "has_more": len(items) + skipped > limit or bool(_MORE_RE.search(text)),
         "next_after": page[-1]["id"] if page else None,
         "prev_before": page[0]["id"] if page else None,
-        "warnings": [f"{skipped} row(s) could not be read from the connector response."] if skipped else [],
+        "warnings": [f"{skipped} row(s) could not be read from the Resend response."] if skipped else [],
     }
 
 
@@ -603,8 +416,8 @@ async def get_email(kind: str, email_id: str, core=None) -> dict:
         return _fail("bad_kind", f"Unknown email kind: {kind}")
     if not EMAIL_ID_RE.fullmatch(email_id or ""):
         return _fail("bad_id", "Invalid email id.")
-    core, name = _resolve(core)
-    data, error = await _dispatch(name, _email_tool(kind, "get"), {"id": email_id}, core)
+    core = core or _core()
+    data, error = await _invoke(_email_tool(kind, "get"), {"id": email_id}, core)
     if error is not None:
         return _fail("tool_error", error)
     detail_text = _text(data)
@@ -613,8 +426,7 @@ async def get_email(kind: str, email_id: str, core=None) -> dict:
     email = parse_detail(detail_text)
 
     warnings: list[str] = []
-    attachments_data, attachment_error = await _dispatch(name, 
-        _email_tool(kind, "attachments"), {"emailId": email_id}, core
+    attachments_data, attachment_error = await _invoke(_email_tool(kind, "attachments"), {"emailId": email_id}, core
     )
     attachments_text = None if attachment_error is not None else _text(attachments_data)
     if attachments_text is None:
@@ -625,8 +437,7 @@ async def get_email(kind: str, email_id: str, core=None) -> dict:
 
     metrics: Any = None
     if kind == "sent":
-        metrics_data, metrics_error = await _dispatch(name, 
-            METRICS_TOOL, {"emailId": [email_id]}, core
+        metrics_data, metrics_error = await _invoke(METRICS_TOOL, {"emailId": [email_id]}, core
         )
         metrics_text = None if metrics_error is not None else _text(metrics_data)
         if metrics_text is None:
