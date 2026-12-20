@@ -34,4 +34,5 @@ def test_no_host_specific_absolute_paths_in_shipped_or_test_code():
     hits = [f"{p.relative_to(root)}:{n}" for p in files
             for n, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1)
             if pattern.search(line)]
+    assert len(files) >= 10 and any(p.name == "resend_bridge.py" for p in files)  # the scan really ran
     assert hits == []

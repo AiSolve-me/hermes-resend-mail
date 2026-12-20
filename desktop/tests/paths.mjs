@@ -10,7 +10,7 @@ const candidates = [
   path.resolve('node_modules')
 ].filter(Boolean)
 
-export const NM = candidates.find(dir => fs.existsSync(path.join(dir, 'react/index.js')))
+export const NM = candidates.find(dir => ['react/index.js', 'react-dom/client.js', 'jsdom/lib/api.js'].every(f => fs.existsSync(path.join(dir, f))))
 if (!NM) {
   throw new Error(`react/jsdom not found in ${candidates.join(', ')}; set HERMES_NODE_MODULES or HERMES_DESKTOP_SRC (a hermes-agent checkout with node_modules)`)
 }
