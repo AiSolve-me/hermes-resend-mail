@@ -1,0 +1,12 @@
+name: resend-mail
+version: "0.2.0"
+description: "Resend mail client and account console for Hermes Desktop: inboxes and threads, sent and received mail, compose, and a screen for every official Resend MCP tool. Uses the official Resend MCP (mcp_servers.resend) when configured, otherwise the hosted resend_mcp connector."
+author: Tiboo (tiboo00), Hermes Agent
+license: MIT
+manifest_version: 1
+kind: standalone
+requires_hermes: ">=0.22.6"
+provides_tools: []
+provides_hooks: []
+provides_middleware: []
+requires_env: []

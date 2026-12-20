@@ -1,0 +1,8 @@
+{
+  "name": "resend-mail",
+  "label": "Resend",
+  "description": "Resend mail client and console over the official Resend MCP or the hosted connector",
+  "icon": "Mail",
+  "version": "0.2.0",
+  "api": "plugin_api.py"
+}
