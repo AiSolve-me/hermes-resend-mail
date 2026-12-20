@@ -1,9 +1,8 @@
 """resend-mail dashboard API: thin routes over resend_bridge; every route answers 200 + {ok,...}.
 
-Read-only routes: /status, /tools, /call and the mail endpoints /emails and
-/emails/{email_id}. Connection setup, enabling and OAuth are not this plugin's
-job — the user connects the built-in Resend connector under Capabilities >
-Connectors in the Hermes app.
+Routes: /status, /tools, /call and the mail endpoints /emails and
+/emails/{email_id}. Adding the Resend MCP server, OAuth and the plugin's
+mcp_allowlist grant are the operator's job; /status reports which is missing.
 """
 from __future__ import annotations
 
@@ -51,7 +50,7 @@ def _failed(exc: Exception) -> dict:
 
 @router.get("/status")
 async def get_status():
-    try:  # the MCP registration can block on the network: keep it off the event loop
+    try:
         return await asyncio.to_thread(_bridge().status)
     except Exception as exc:
         return _failed(exc)

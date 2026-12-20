@@ -1,7 +1,7 @@
 """Tests for the parsed mail list/detail bridge and the dashboard routes.
 
-Parsers are pinned to the verbatim connector outputs from the contract; the
-async functions use a fake core that records the wire names and arguments.
+Parsers are pinned to verbatim Resend MCP outputs; the async functions use a
+fake ctx.call_mcp that records the tool names and arguments.
 """
 import asyncio
 import importlib.util
@@ -88,22 +88,28 @@ Hello back!
 
 
 class FakeCore:
-    """Returns queued payloads in dispatch order; an ERR: entry is a tool error."""
+    """ctx.call_mcp stand-in: returns queued payloads in call order; an ERR: entry is a tool error."""
 
     def __init__(self, *responses):
         self.responses = list(responses)
         self.calls = []
 
-    def dispatch(self, name, args, tool_call_id):
-        assert isinstance(tool_call_id, str) and tool_call_id
-        self.calls.append((name, args))
+    def config(self):
+        return {}
+
+    def tools(self):
+        return []
+
+    def call_mcp(self, server, tool, args, timeout):
+        assert server == "resend" and timeout > 0
+        self.calls.append((tool, args))
         item = self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
         if isinstance(item, BaseException):
             raise item
         if isinstance(item, str) and item.startswith("ERR:"):
-            return json.dumps({"response": {"successful": False, "error": item[4:].strip()}})
-        # real connector shape (live probe): response.data = {"data": "<formatted text>"}
-        return json.dumps({"response": {"successful": True, "data": {"data": item} if isinstance(item, str) else item}})
+            return {"ok": False, "error": item[4:].strip()}
+        # ctx.call_mcp envelope: {"ok": True, "result": "<formatted text>"}
+        return {"ok": True, "result": item}
 
 
 def wire(*responses):
@@ -111,7 +117,7 @@ def wire(*responses):
 
 
 def wire_text(text):
-    # FakeCore already wraps a str as the real connector does: response.data = {"data": text}
+    # FakeCore wraps a str in the ctx.call_mcp envelope
     return wire(text)
 
 
@@ -241,7 +247,7 @@ def test_list_emails_asks_limit_plus_one_and_reports_page():
         None,
     )
     out = asyncio.run(rb.list_emails("sent", limit=2, core=core))
-    assert core.calls == [("connectors__resend_mcp__LIST_EMAILS", {"limit": 3})]
+    assert core.calls == [("list-emails", {"limit": 3})]
     assert out["ok"] is True
     assert [item["id"] for item in out["items"]] == [
         EMAIL_ID, "01a28c42-0000-0000-0000-000000000002",
@@ -264,13 +270,13 @@ def test_list_emails_empty_page():
     out = asyncio.run(rb.list_emails("sent", limit=5, core=core))
     assert out == {"ok": True, "items": [], "has_more": False,
                    "next_after": None, "prev_before": None, "warnings": []}
-    assert core.calls == [("connectors__resend_mcp__LIST_EMAILS", {"limit": 6})]
+    assert core.calls == [("list-emails", {"limit": 6})]
 
 
 def test_list_emails_received_uses_received_tool():
     core = wire_text("No received emails found.")
     out = asyncio.run(rb.list_emails("received", limit=1, after="a1", before="b1", core=core))
-    assert core.calls == [("connectors__resend_mcp__LIST_RECEIVED_EMAILS",
+    assert core.calls == [("list-received-emails",
                           {"limit": 2, "after": "a1", "before": "b1"})]
     assert out["items"] == [] and out["ok"] is True
 
@@ -284,7 +290,7 @@ def test_list_emails_clamps_limit():
 
     core = wire(render_list([row() for _ in range(3)]), None)
     asyncio.run(rb.list_emails("sent", limit=500, core=core))
-    assert core.calls[0][1]["limit"] == 100  # connector max is 100
+    assert core.calls[0][1]["limit"] == 100  # the MCP max is 100
 
 
 def test_list_emails_bad_kind_and_tool_error():
@@ -315,9 +321,9 @@ def test_get_email_sent_parses_detail_attachments_and_metrics():
     assert out["metrics"]["opened"] == 2
     assert out["metrics"]["delivery_rate"] == 100
     assert core.calls == [
-        ("connectors__resend_mcp__GET_EMAIL", {"id": EMAIL_ID}),
-        ("connectors__resend_mcp__LIST_SENT_EMAIL_ATTACHMENTS", {"emailId": EMAIL_ID}),
-        ("connectors__resend_mcp__GET_EMAIL_METRICS", {"emailId": [EMAIL_ID]}),
+        ("get-email", {"id": EMAIL_ID}),
+        ("list-sent-email-attachments", {"emailId": EMAIL_ID}),
+        ("get-email-metrics", {"emailId": [EMAIL_ID]}),
     ]
 
 
@@ -329,8 +335,8 @@ def test_get_email_received_uses_received_tools_and_no_metrics():
     assert out["email"]["fields"]["from"] == "owner@example.net"
     assert out["email"]["sections"]["headers"].startswith("Received: from mail.example.net")
     assert [call[0] for call in core.calls] == [
-        "connectors__resend_mcp__GET_RECEIVED_EMAIL",
-        "connectors__resend_mcp__LIST_RECEIVED_EMAIL_ATTACHMENTS",
+        "get-received-email",
+        "list-received-email-attachments",
     ]
 
 
@@ -438,7 +444,7 @@ def test_list_emails_reports_unreadable_rows_and_counts_them_for_has_more():
     out = asyncio.run(rb.list_emails("sent", limit=1, core=wire(text)))
     assert [i["id"] for i in out["items"]] == [EMAIL_ID]
     assert out["has_more"] is True
-    assert out["warnings"] == ["1 row(s) could not be read from the connector response."]
+    assert out["warnings"] == ["1 row(s) could not be read from the Resend response."]
 
 
 # --- filters support: scheduled + attachments parsed, 100-row requests, '(more available)' header ---

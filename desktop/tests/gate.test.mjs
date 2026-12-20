@@ -42,7 +42,7 @@ test('registers route, sidebar and palette', async () => {
 
 test('not_connected shows its en title and an Open Connectors button that opens the connectors tab', async () => {
   const env = await mount({ ok: true, state: 'not_connected' })
-  assert.match(text(), /Resend is not connected/)
+  assert.match(text(), /Resend MCP is not connected/)
   const open = [...document.querySelectorAll('[data-stub="Button"],button')].find(b => b.textContent.trim() === 'Open Connectors')
   assert.ok(open, `no Open Connectors button in: ${text()}`)
   await click('Open Connectors')
@@ -60,29 +60,36 @@ test('Refresh re-fetches /status and shows the workspace once it is ready', asyn
   const page = env.contributions.find(c => c.id === 'page')
   await render(page.render())
   await flush()
-  assert.match(text(), /Resend is not connected/)
+  assert.match(text(), /Resend MCP is not connected/)
   assert.equal(env.calls.filter(c => c.path === '/status').length, 1)
 
   status = { ok: true, state: 'ready', account: 'resend_mcp_forset' }
   await click('Refresh')
   await flush()
   assert.equal(env.calls.filter(c => c.path === '/status').length, 2, 'Refresh must issue a second /status call')
-  assert.doesNotMatch(text(), /Resend is not connected/)
+  assert.doesNotMatch(text(), /Resend MCP is not connected/)
   assert.match(text(), /All tools/)
   assertNoSetupCalls(env.calls)
 })
 
 test('disabled shows its en title and no setup request', async () => {
   const env = await mount({ ok: true, state: 'disabled' })
-  assert.match(text(), /Resend is disabled/)
+  assert.match(text(), /Resend MCP is disabled/)
   assert.match(text(), /Open Connectors/)
   assertNoSetupCalls(env.calls)
 })
 
 test('unavailable shows its en title and no setup request', async () => {
   const env = await mount({ ok: true, state: 'unavailable' })
-  assert.match(text(), /Resend connector is unavailable/)
+  assert.match(text(), /Resend MCP is unavailable/)
   assert.match(text(), /Open Connectors/)
+  assertNoSetupCalls(env.calls)
+})
+
+test('not_allowed shows the exact mcp_allowlist lines to add', async () => {
+  const env = await mount({ ok: true, state: 'not_allowed', grant: 'plugins.entries.resend-mail.mcp_allowlist: [resend]' })
+  assert.match(text(), /Allow resend-mail to use the Resend MCP/)
+  assert.match(text(), /mcp_allowlist: \[resend\]/)
   assertNoSetupCalls(env.calls)
 })
 
@@ -96,11 +103,11 @@ test('ready shows the tabs and the account badge, without the gate', async () =>
   assertNoSetupCalls(env.calls)
 })
 
-test('hu locale renders the Hungarian gate and connector label', async () => {
+test('hu locale renders the Hungarian gate and the Connectors label', async () => {
   globalThis.__locale = 'hu'
   try {
     const env = await mount({ ok: true, state: 'not_connected' })
-    assert.match(text(), /Resend nincs csatlakozva/)
+    assert.match(text(), /A Resend MCP nincs csatlakozva/)
     assert.match(text(), /Csatlakozók megnyitása/)
     assertNoSetupCalls(env.calls)
   } finally {
