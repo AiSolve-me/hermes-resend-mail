@@ -5,9 +5,9 @@ import { registerPluginMessages, usePluginI18n } from './sdk_stub.mjs'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { NM } from './paths.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
-const NM = process.env.HERMES_NODE_MODULES || '/home/github/projects/hermes-agent/node_modules'
 const { JSDOM } = await import(path.join(NM, 'jsdom/lib/api.js'))
 const dom = new JSDOM('<!doctype html><body><div id="root"></div></body>', { pretendToBeVisual: true })
 Object.assign(globalThis, {
