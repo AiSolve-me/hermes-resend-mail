@@ -360,6 +360,10 @@ test('a live thread list without blank lines between emails opens the newest of 
   assert.match(text(), /Test subject/)
   assert.match(text(), /Re: Test subject/)
   assert.doesNotMatch(text(), /Message bodies are not included/)
+  const rows = document.querySelectorAll('tr[tabindex="0"]')
+  assert.equal(rows.length, 2, `expected two message rows in: ${text()}`)
+  assert.match(rows[0].textContent, /owner@example\.net/)
+  assert.match(rows[1].textContent, /Example Contact/)
 })
 
 test('a message cut at the 64 KB limit shows the truncation note', async () => {
