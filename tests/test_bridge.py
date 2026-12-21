@@ -1,6 +1,7 @@
 """Tests for the bridge against a fake core: no network, no Hermes gateway."""
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -191,3 +192,48 @@ def test_router_exposes_exactly_the_pane_routes():
     }
     body = api.CallBody(tool="list-emails")
     assert body.confirm is False and body.args == {}
+
+
+# --- truncated ctx.call_mcp results (Hermes cuts the JSON string at 64 KB) -----
+
+DETAIL_BODY = ("Received Email Details:\n- ID: x\n\n--- Plain Text Content ---\nhello\n\n"
+               "--- HTML Content ---\n<p>" + "a" * 300)
+
+
+def _truncated_detail(body: str) -> str:
+    """The JSON prefix of a detail string, cut mid-way the way the 64 KB envelope carries it."""
+    return json.dumps({"result": body})[:200] + "… [truncated]"
+
+
+def test_call_salvages_a_result_cut_at_the_64kb_limit():
+    raw = json.dumps({"result": DETAIL_BODY})[:200] + "… [truncated]"
+    core = FakeCore(reply={"ok": True, "result": raw, "truncated": True})
+    out = asyncio.run(rb.call("get-received-email", {"id": "x"}, confirm=False, core=core))
+    assert out["ok"] and out["truncated"] is True
+    assert out["warning"] == rb.TRUNCATED_NOTE
+    assert "hello" in out["result"]
+    assert "\n--- HTML Content ---\n" in out["result"]
+
+
+def test_salvage_survives_an_escape_cut_in_half():
+    assert rb._salvage('{"result": "line1\\nline2\\u00e').startswith("line1\nline2")
+    assert rb._salvage("not json") is None
+
+
+def test_get_email_parses_a_truncated_detail_and_warns():
+    core = FakeCore(reply=lambda tool, args: (
+        {"ok": True, "result": _truncated_detail(DETAIL_BODY), "truncated": True}
+        if tool == "get-received-email" else {"ok": True, "result": "No attachments found."}
+    ))
+    out = asyncio.run(rb.get_email("received", "01a28c42-9817-7f2b-a920-ea91702f1041", core=core))
+    assert out["ok"]
+    assert out["email"]["text"] == "hello"
+    assert out["email"]["html"].startswith("<p>a")
+    assert rb.TRUNCATED_NOTE in out["warnings"]
+
+
+def test_untruncated_json_looking_text_is_left_alone():
+    core = FakeCore(reply={"ok": True, "result": '{"result": "x"}'})
+    out = asyncio.run(rb.call("list-domains", {}, confirm=False, core=core))
+    assert out["result"] == '{"result": "x"}'
+    assert "truncated" not in out
