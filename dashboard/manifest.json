@@ -3,6 +3,6 @@
   "label": "Resend",
   "description": "Resend mail client and console over the official Resend MCP",
   "icon": "Mail",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "api": "plugin_api.py"
 }
