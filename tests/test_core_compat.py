@@ -29,7 +29,7 @@ def test_no_host_specific_absolute_paths_in_shipped_or_test_code():
     root = Path(__file__).resolve().parent.parent
     pattern = __import__("re").compile(r"/(home|root|usr/local|Users)/[\w.-]+")
     files = [p for p in root.rglob("*") if p.suffix in {".py", ".mjs", ".js", ".yaml", ".json", ".ini"}
-             and not ({".git", "node_modules", "__pycache__", ".worktrees"} & set(p.parts))
+             and not ({".git", "node_modules", "__pycache__", ".worktrees"} & set(p.relative_to(root).parts))
              and p.name != "tool-schemas.json"]
     hits = [f"{p.relative_to(root)}:{n}" for p in files
             for n, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1)

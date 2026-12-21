@@ -79,7 +79,7 @@ const MESSAGES = {
     inbox: {
       loading: 'Loading…', empty: 'No inboxes on this account.', noThreads: 'No threads in this view.',
       thread: {
-        title: 'Thread', loading: 'Loading…', noMessages: 'No messages in this thread.', noText: 'No plain-text body.',
+        title: 'Thread', loading: 'Loading…', noMessages: 'No messages in this thread.', truncated: 'This message is larger than Hermes lets a plugin read (64 KB); the end of it is missing. Open it in Resend for the full message.', noText: 'No plain-text body.',
         cols: { sender: 'From', subject: 'Subject', date: 'Date' },
         reply: 'Reply', forward: 'Forward', to: 'To', text: 'Message', html: 'HTML (optional)',
         textPlaceholder: 'Write your message…', htmlPlaceholder: '<p>…</p>', send: 'Send', sent: 'Sent',
@@ -428,7 +428,7 @@ const MESSAGES = {
     inbox: {
       loading: 'Betöltés…', empty: 'Ebben a fiókban nincs postafiók.', noThreads: 'Ebben a nézetben nincs szál.',
       thread: {
-        title: 'Szál', loading: 'Betöltés…', noMessages: 'Ebben a szálban nincs üzenet.', noText: 'Nincs sima szöveges tartalom.',
+        title: 'Szál', loading: 'Betöltés…', noMessages: 'Ebben a szálban nincs üzenet.', truncated: 'Ez az üzenet nagyobb, mint amennyit a Hermes egy pluginnak átad (64 KB); a vége hiányzik. A teljes levélért nyisd meg a Resendben.', noText: 'Nincs sima szöveges tartalom.',
         cols: { sender: 'Feladó', subject: 'Tárgy', date: 'Dátum' },
         reply: 'Válasz', forward: 'Továbbítás', to: 'Címzett', text: 'Üzenet', html: 'HTML (nem kötelező)',
         textPlaceholder: 'Írd meg az üzenetet…', htmlPlaceholder: '<p>…</p>', send: 'Küldés', sent: 'Elküldve',
@@ -1941,7 +1941,7 @@ function InboxView() {
 }
 
 // fields the list/detail text prints for one message; anything else is body
-const INBOX_MESSAGE_FIELDS = new Set([`from`, 'to', 'cc', 'reply to', 'subject', 'date', 'received at', 'message id', 'email id', 'read'])
+const INBOX_MESSAGE_FIELDS = new Set([`from`, 'to', 'cc', 'reply to', 'subject', 'date', 'received at', 'message id', 'email id', 'read', 'direction'])
 // get-inbox-thread-email text: 'Key: value' header lines, then '--- Plain text body ---' and
 // '--- HTML body ---' sections (resend-mcp inboxThreadEmailText); raw keeps the whole text
 function parseInboxEmail(text) {
@@ -1967,10 +1967,12 @@ function parseInboxEmail(text) {
 
 function inboxMessageBlocks(text) {
   const rows = []
-  for (const block of String(text || '').split(/\n[ \t]*\n+/)) {
+  // live list-inbox-thread-emails puts no blank line between emails: each 'Email ID:' line opens one
+  for (const block of String(text || '').split(/\n[ \t]*\n+|\n(?=Email ID:)/)) {
     const fields = {}
     let body = ''
     for (const line of block.split('\n')) {
+      if (/^Message bodies are not included/.test(line)) break
       const m = /^([A-Za-z][A-Za-z0-9 ._-]{0,30}):\s?(.*)$/.exec(line)
       if (m && INBOX_MESSAGE_FIELDS.has(m[1].trim().toLowerCase())) { fields[m[1].trim().toLowerCase()] = m[2].trim(); continue }
       body = body ? `${body}\n${line}` : line
@@ -2013,7 +2015,7 @@ function ThreadView({ inboxId, thread, onBack }) {
       const r = await api('/call', { tool: 'get-inbox-thread-email', args: { inboxId, threadId: thread.id, emailId: id }, confirm: false })
       if (!r || r.ok !== true) throw new Error(apiError(r, t))
       const parsed = parseInboxEmail(callText(r.result))
-      setMessage({ id, from: parsed.head.from || '', subject: parsed.head.subject || '', ...parsed })
+      setMessage({ id, from: parsed.head.from || '', subject: parsed.head.subject || '', truncated: r.truncated === true, ...parsed })
       if (thread.read === false && !autoReadRef.current) {
         autoReadRef.current = true
         api('/call', { tool: 'update-inbox-thread', args: { inboxId, threadId: thread.id, read: true }, confirm: true })
@@ -2129,6 +2131,7 @@ function ThreadView({ inboxId, thread, onBack }) {
         ['created', formatDate(message.head.received_at || message.head.date)], ['attachments', message.head.attachments],
         ['message_id', message.head.message_id, true], ['id', message.head.email_id || message.id, true]
       ].filter(([, v]) => v).map(([k, v, mono]) => jsx('div', { style: { padding: '8px 10px', borderRadius: 'var(--radius)', background: TINT(4), border: '1px solid var(--color-border)', minWidth: 0 }, children: jsx(CopyField, { label: t(FIELD + k), value: v, t, mono }) }, k)) }) }),
+      message.truncated ? jsx('div', { role: 'status', style: MUTED, children: t('inbox.thread.truncated') }) : null,
       jsx(EmailBody, { html: message.html, text: message.text, raw: message.raw, title: message.head.subject })
     ] }) : null,
     mode && message ? jsxs('div', { style: { display: 'grid', gap: 8 }, children: [

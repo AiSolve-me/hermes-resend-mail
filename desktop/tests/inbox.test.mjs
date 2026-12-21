@@ -340,3 +340,51 @@ test('opening an unread thread marks it read automatically (once); a read thread
   await click('Refresh'); await settle()
   assert.equal(callsTo(env, 'update-inbox-thread').length, 1, 'not repeated')
 })
+
+// live list-inbox-thread-emails text: no blank line between emails, and a
+// trailing note that is not part of any message body
+const THREAD_EMAILS_NO_BLANK_LINES = 'Found 2 emails:\nEmail ID: 11111111-1111-4111-8111-111111111111\nDirection: outbound\nFrom: owner@example.net\nTo: pro@example.com\nSubject: Test subject\nRead: yes\nReceived at: 2026-12-20T11:43:03.248Z\nEmail ID: 22222222-2222-4222-8222-222222222222\nDirection: inbound\nFrom: Example Contact <pro@example.com>\nTo: owner@example.net\nSubject: Re: Test subject\nRead: yes\nReceived at: 2026-12-20T11:46:47.494Z\nMessage bodies are not included above. To read one message, call get-inbox-thread-email.'
+
+test('a live thread list without blank lines between emails opens the newest of both', async () => {
+  const env = await openInboxes(async body => {
+    if (body.tool === 'list-inboxes') return { ok: true, result: INBOXES_TAIL }
+    if (body.tool === 'list-inbox-threads') return { ok: true, result: TWO_THREADS }
+    if (body.tool === 'list-inbox-thread-emails') return { ok: true, result: THREAD_EMAILS_NO_BLANK_LINES }
+    if (body.tool === 'get-inbox-thread-email') return { ok: true, result: ONE_EMAIL }
+    return { ok: true, result: '' }
+  })
+  document.querySelector('[data-thread-id]').click(); await settle()
+  const get = callsTo(env, 'get-inbox-thread-email').at(-1)
+  assert.ok(get, 'the newest message opens automatically')
+  assert.equal(get.opts.body.args.emailId, '22222222-2222-4222-8222-222222222222')
+  assert.match(text(), /Test subject/)
+  assert.match(text(), /Re: Test subject/)
+  assert.doesNotMatch(text(), /Message bodies are not included/)
+  const rows = document.querySelectorAll('tr[tabindex="0"]')
+  assert.equal(rows.length, 2, `expected two message rows in: ${text()}`)
+  assert.match(rows[0].textContent, /owner@example\.net/)
+  assert.match(rows[1].textContent, /Example Contact/)
+})
+
+test('a message cut at the 64 KB limit shows the truncation note', async () => {
+  const mount = truncated => openInboxes(async body => {
+    if (body.tool === 'list-inboxes') return { ok: true, result: INBOXES_TAIL }
+    if (body.tool === 'list-inbox-threads') return { ok: true, result: TWO_THREADS }
+    if (body.tool === 'list-inbox-thread-emails') return { ok: true, result: THREAD_EMAILS }
+    if (body.tool === 'get-inbox-thread-email') {
+      return truncated ? { ok: true, result: ONE_EMAIL, truncated: true } : { ok: true, result: ONE_EMAIL }
+    }
+    return { ok: true, result: '' }
+  })
+
+  await mount(true)
+  document.querySelector('[data-thread-id]').click(); await settle()
+  assert.match(text(), /larger than Hermes lets a plugin read/)
+  const status = document.querySelector('[role="status"]')
+  assert.ok(status, 'a status element carries the note')
+  assert.match(status.textContent, /larger than Hermes lets a plugin read/)
+
+  await mount(false)
+  document.querySelector('[data-thread-id]').click(); await settle()
+  assert.doesNotMatch(text(), /larger than Hermes lets a plugin read/)
+})
