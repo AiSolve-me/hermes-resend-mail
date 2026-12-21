@@ -302,6 +302,37 @@ def _text(data: Any) -> str | None:
 UNEXPECTED = "The Resend MCP returned an unexpected response format."
 
 
+class TruncatedText(str):
+    """Text salvaged from a ctx.call_mcp answer that Hermes cut at its 64 KB plugin limit."""
+
+
+TRUNCATED_NOTE = ("The Resend MCP answer was cut at Hermes' 64 KB plugin limit; the end of this email "
+                  "(usually the HTML tail) is missing. Open it in Resend for the full message.")
+_RESULT_HEAD = re.compile(r'\s*\{\s*"result"\s*:\s*"')
+_CUT_MARKER = "\u2026 [truncated]"
+
+
+def _salvage(raw: str) -> str | None:
+    """Text of a ctx.call_mcp result that was cut mid-JSON ({"result": "...<cut>).
+
+    ctx.call_mcp truncates at ~64 KB before parsing, so a large email arrives as the
+    escaped JSON prefix; decode the string part that survived.
+    """
+    head = _RESULT_HEAD.match(raw)
+    if head is None:
+        return None
+    body = raw[head.end():]
+    if body.endswith(_CUT_MARKER):
+        body = body[: -len(_CUT_MARKER)]
+    decoder = json.JSONDecoder()
+    for trim in range(7):  # an escape (backslash pair, \uXXXX) may be cut in half
+        try:
+            return decoder.raw_decode('"' + body[: len(body) - trim] + '"')[0]
+        except ValueError:
+            continue
+    return None
+
+
 async def _invoke(tool: str, args: dict[str, Any], core: SimpleNamespace) -> tuple[Any, str | None]:
     """Call one canonical tool through ctx.call_mcp; (data, None) or (None, error), never a raise."""
     if core.call_mcp is None:
@@ -317,6 +348,10 @@ async def _invoke(tool: str, args: dict[str, Any], core: SimpleNamespace) -> tup
     if env.get("ok") is not True:
         return None, str(env.get("error") or "Tool call failed.")
     result = env.get("result")
+    if env.get("truncated") and isinstance(result, str):
+        salvaged = _salvage(result)
+        if salvaged is not None:
+            return TruncatedText(_CONVERSATION_TAIL.sub("", salvaged)), None
     text = _text(result)
     if text is not None:
         return _CONVERSATION_TAIL.sub("", text), None
@@ -342,6 +377,8 @@ async def call(tool: str, args: dict[str, Any], *, confirm: bool, core=None) -> 
     data, error = await _invoke(tool, args, core)
     if error is not None:
         return _fail("tool_error", error)
+    if isinstance(data, TruncatedText):
+        return {"ok": True, "result": str(data), "truncated": True, "warning": TRUNCATED_NOTE}
     text = _text(data)
     return {"ok": True, "result": text if text is not None else data}
 
@@ -425,7 +462,7 @@ async def get_email(kind: str, email_id: str, core=None) -> dict:
         return _fail("unexpected_shape", UNEXPECTED)
     email = parse_detail(detail_text)
 
-    warnings: list[str] = []
+    warnings: list[str] = [TRUNCATED_NOTE] if isinstance(data, TruncatedText) else []
     attachments_data, attachment_error = await _invoke(_email_tool(kind, "attachments"), {"emailId": email_id}, core
     )
     attachments_text = None if attachment_error is not None else _text(attachments_data)
